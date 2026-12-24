@@ -142,6 +142,7 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
                 line("Right-click: fire a beam of flame"),
                 line("F: a healing aura for you and those you trust"),
                 line("Shift + right-click: launch nearby players and slam them down")));
+        meta.setItemModel(new NamespacedKey("daybreaker", "day_breaker")); // 3D model from the resource pack
         meta.getPersistentDataContainer().set(key, PersistentDataType.BYTE, (byte) 1);
         sword.setItemMeta(meta);
         return sword;
@@ -200,19 +201,37 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
         RayTraceResult wall = world.rayTraceBlocks(eye, dir, BEAM_RANGE, FluidCollisionMode.NEVER, true);
         if (wall != null) length = wall.getHitPosition().distance(eye.toVector());
 
-        // Block model: a glowing core stretched along the beam
+        // Block models: a bright core inside an orange glass shell, both thinning out as the beam fades
         Location start = eye.clone().add(dir.clone().multiply(1.2)).subtract(0, 0.25, 0);
         start.setDirection(dir);
-        float size = 0.3f;
         float visible = (float) Math.max(0.1, length - 1.2);
-        BlockDisplay core = block(start, Material.SHROOMLIGHT,
-                new Vector3f(-size / 2, -size / 2, 0), new Vector3f(size, size, visible));
-        getServer().getScheduler().runTaskLater(this, () -> remove(core), 8L);
+        fadingBeam(start, Material.SHROOMLIGHT, 0.22f, visible);
+        fadingBeam(start, Material.ORANGE_STAINED_GLASS, 0.5f, visible);
 
-        for (double d = 1.0; d <= length; d += 0.5) {
+        // Twin spirals around the beam, with a sun ring every 5 blocks
+        Vector side = dir.getCrossProduct(Math.abs(dir.getY()) > 0.95 ? new Vector(1, 0, 0) : new Vector(0, 1, 0)).normalize();
+        Vector up = side.getCrossProduct(dir).normalize();
+        for (double d = 1.5; d <= length; d += 0.25) {
             Location point = eye.clone().add(dir.clone().multiply(d));
-            world.spawnParticle(Particle.FLAME, point, 4, 0.15, 0.15, 0.15, 0.01);
+            for (int strand = 0; strand < 2; strand++) {
+                double angle = d * 2.2 + strand * Math.PI;
+                Vector out = side.clone().multiply(Math.cos(angle) * 0.6).add(up.clone().multiply(Math.sin(angle) * 0.6));
+                world.spawnParticle(Particle.DUST, point.clone().add(out), 1,
+                        new Particle.DustOptions(strand == 0 ? Color.ORANGE : Color.YELLOW, 1.1f));
+            }
+            if (d % 5 == 0) {
+                for (int i = 0; i < 24; i++) {
+                    double angle = i * Math.PI / 12;
+                    Vector out = side.clone().multiply(Math.cos(angle)).add(up.clone().multiply(Math.sin(angle)));
+                    world.spawnParticle(Particle.FLAME, point, 0, out.getX(), out.getY(), out.getZ(), 0.09);
+                }
+            }
         }
+        Location impact = eye.clone().add(dir.clone().multiply(length));
+        world.spawnParticle(Particle.LAVA, impact, 20, 0.3, 0.3, 0.3, 0);
+        world.spawnParticle(Particle.FLAME, impact, 50, 0.1, 0.1, 0.1, 0.18);
+        world.spawnParticle(Particle.EXPLOSION, impact, 1);
+        world.playSound(impact, Sound.ENTITY_GENERIC_EXPLODE, 0.7f, 1.6f);
 
         Set<Entity> hit = new HashSet<>();
         for (double d = 0.5; d <= length; d += 0.5) {
@@ -234,9 +253,15 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
         if (!ready(p, auraCooldowns, AURA_COOLDOWN_MS, "Aura")) return;
 
         List<BlockDisplay> orbs = new ArrayList<>();
-        for (int i = 0; i < 8; i++) {
-            orbs.add(block(flat(p.getLocation()), i % 2 == 0 ? Material.GOLD_BLOCK : Material.GLOWSTONE,
-                    new Vector3f(-0.15f, -0.15f, -0.15f), new Vector3f(0.3f, 0.3f, 0.3f)));
+        for (int i = 0; i < 6; i++) {
+            orbs.add(block(flat(p.getLocation()), i % 2 == 0 ? Material.GOLD_BLOCK : Material.SHROOMLIGHT,
+                    new Vector3f(-0.12f, -0.3f, -0.12f), new Vector3f(0.24f, 0.6f, 0.24f)));
+        }
+        // A small spinning sun above the holder's head
+        List<BlockDisplay> sun = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            sun.add(block(flat(p.getLocation()), Material.GLOWSTONE,
+                    new Vector3f(-0.25f, -0.04f, -0.25f), new Vector3f(0.5f, 0.08f, 0.5f)));
         }
         p.getWorld().playSound(p.getLocation(), Sound.BLOCK_BEACON_ACTIVATE, 1.0f, 1.4f);
 
@@ -248,24 +273,59 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
                 if (!p.isOnline() || p.isDead() || ticks >= AURA_DURATION_TICKS
                         || !isDayBreaker(p.getInventory().getItemInMainHand())) {
                     orbs.forEach(DayBreakerPlugin.this::remove);
+                    sun.forEach(DayBreakerPlugin.this::remove);
                     cancel();
                     return;
                 }
                 Location center = p.getLocation();
+                World world = center.getWorld();
                 for (int i = 0; i < orbs.size(); i++) {
-                    double angle = ticks * 0.08 + i * Math.PI / 4;
-                    orbs.get(i).teleport(flat(center).add(Math.cos(angle) * 1.8, 0.6, Math.sin(angle) * 1.8));
+                    double angle = ticks * 0.08 + i * Math.PI / 3;
+                    orbs.get(i).teleport(flat(center).add(Math.cos(angle) * 1.6,
+                            1.0 + Math.sin(ticks * 0.1 + i) * 0.35, Math.sin(angle) * 1.6));
                 }
-                for (int i = 0; i < 24; i++) {
-                    double angle = i * Math.PI / 12;
-                    center.getWorld().spawnParticle(Particle.WAX_ON,
-                            center.clone().add(Math.cos(angle) * AURA_RADIUS, 0.2, Math.sin(angle) * AURA_RADIUS),
-                            1, 0, 0, 0, 0);
+                for (int i = 0; i < sun.size(); i++) {
+                    Location above = flat(center).add(0, 2.6, 0);
+                    above.setYaw(ticks * 6 + i * 45);
+                    sun.get(i).teleport(above);
+                }
+                // Outer ring and eight turning sun rays on the ground
+                for (int i = 0; i < 48; i++) {
+                    double angle = i * Math.PI / 24;
+                    world.spawnParticle(Particle.DUST,
+                            center.clone().add(Math.cos(angle) * AURA_RADIUS, 0.15, Math.sin(angle) * AURA_RADIUS),
+                            1, new Particle.DustOptions(Color.fromRGB(255, 190, 40), 1.2f));
+                }
+                if (ticks % 4 == 0) {
+                    for (int ray = 0; ray < 8; ray++) {
+                        double angle = ticks * 0.03 + ray * Math.PI / 4;
+                        for (double r = 1.0; r <= (ray % 2 == 0 ? 4.0 : 2.8); r += 0.4) {
+                            world.spawnParticle(Particle.DUST,
+                                    center.clone().add(Math.cos(angle) * r, 0.15, Math.sin(angle) * r),
+                                    1, new Particle.DustOptions(Color.YELLOW, 0.9f));
+                        }
+                    }
+                }
+                double rise = (ticks % 30) / 30.0 * 2.2;
+                for (int i = 0; i < 2; i++) {
+                    double angle = ticks * 0.25 + i * Math.PI;
+                    world.spawnParticle(Particle.END_ROD,
+                            center.clone().add(Math.cos(angle) * 0.8, rise, Math.sin(angle) * 0.8), 1, 0, 0, 0, 0);
                 }
                 if (ticks % 20 == 0) {
-                    for (Player other : center.getWorld().getPlayers()) {
+                    for (Player other : world.getPlayers()) {
                         if (other.isDead() || other.getLocation().distanceSquared(center) > AURA_RADIUS * AURA_RADIUS) continue;
-                        if (other.equals(p) || isTrusted(p, other)) heal(other);
+                        if (other.equals(p)) {
+                            heal(other);
+                        } else if (isTrusted(p, other)) {
+                            heal(other);
+                            // A thread of light from the holder to the friend being healed
+                            Location from = center.clone().add(0, 1, 0);
+                            Vector step = other.getLocation().add(0, 1, 0).toVector().subtract(from.toVector()).multiply(0.08);
+                            for (int i = 0; i < 12; i++) {
+                                world.spawnParticle(Particle.WAX_ON, from.add(step), 1, 0, 0, 0, 0);
+                            }
+                        }
                     }
                 }
                 ticks += 2;
@@ -296,6 +356,7 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
         }
         if (!ready(p, slamCooldowns, SLAM_COOLDOWN_MS, "Daybreak Slam")) return;
         p.getWorld().playSound(p.getLocation(), Sound.ENTITY_BLAZE_SHOOT, 1.5f, 0.5f);
+        shockwave(p.getLocation(), SLAM_RADIUS);
         targets.forEach(target -> launchAndSlam(p, target));
     }
 
@@ -316,11 +377,28 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
                     return;
                 }
                 if (ticks < SLAM_AIR_TICKS) {
-                    target.getWorld().spawnParticle(Particle.FLAME, target.getLocation(), 6, 0.3, 0.3, 0.3, 0.01);
+                    for (int i = 0; i < 3; i++) {
+                        double angle = ticks * 0.5 + i * Math.PI * 2 / 3;
+                        target.getWorld().spawnParticle(Particle.FLAME,
+                                target.getLocation().add(Math.cos(angle), 0.5, Math.sin(angle)), 2, 0.05, 0.05, 0.05, 0);
+                    }
                 } else if (ticks == SLAM_AIR_TICKS) {
                     target.setVelocity(new Vector(0, SLAM_DOWN, 0));
-                } else if (target.isOnGround() || ticks > SLAM_AIR_TICKS + 60) {
+                } else if (!target.isOnGround() && ticks <= SLAM_AIR_TICKS + 60) {
+                    // A streak of fire behind the falling player
+                    target.getWorld().spawnParticle(Particle.FLAME, target.getLocation().add(0, 2, 0), 20, 0.15, 1.0, 0.15, 0.01);
+                } else {
                     Location loc = target.getLocation();
+                    shockwave(loc, 4.0);
+                    BlockDisplay pillar = block(flat(loc), Material.ORANGE_STAINED_GLASS,
+                            new Vector3f(-0.6f, 0, -0.6f), new Vector3f(1.2f, 8f, 1.2f));
+                    BlockDisplay core = block(flat(loc), Material.SHROOMLIGHT,
+                            new Vector3f(-0.2f, 0, -0.2f), new Vector3f(0.4f, 8f, 0.4f));
+                    getServer().getScheduler().runTaskLater(DayBreakerPlugin.this, () -> {
+                        remove(pillar);
+                        remove(core);
+                    }, 12L);
+                    loc.getWorld().spawnParticle(Particle.BLOCK, loc, 80, 1.2, 0.2, 1.2, Material.MAGMA_BLOCK.createBlockData());
                     loc.getWorld().spawnParticle(Particle.EXPLOSION, loc, 3, 0.6, 0.1, 0.6, 0);
                     loc.getWorld().spawnParticle(Particle.LAVA, loc, 25, 1.0, 0.2, 1.0, 0);
                     loc.getWorld().playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.0f, 0.8f);
@@ -339,6 +417,43 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
                 && slammed.contains(event.getEntity().getUniqueId())) {
             event.setCancelled(true);
         }
+    }
+
+    // ---------------- Effects ----------------
+
+    // A ring of fire that spreads outward along the ground
+    private void shockwave(Location center, double radius) {
+        Location origin = center.clone().add(0, 0.2, 0);
+        new BukkitRunnable() {
+            double r = 0.5;
+
+            @Override
+            public void run() {
+                if (r > radius) {
+                    cancel();
+                    return;
+                }
+                int points = (int) (r * 12);
+                for (int i = 0; i < points; i++) {
+                    double angle = i * Math.PI * 2 / points;
+                    origin.getWorld().spawnParticle(Particle.FLAME,
+                            origin.clone().add(Math.cos(angle) * r, 0, Math.sin(angle) * r), 1, 0, 0.05, 0, 0);
+                }
+                r += 1.0;
+            }
+        }.runTaskTimer(this, 0L, 1L);
+    }
+
+    private void fadingBeam(Location start, Material material, float width, float length) {
+        BlockDisplay display = block(start, material,
+                new Vector3f(-width / 2, -width / 2, 0), new Vector3f(width, width, length));
+        getServer().getScheduler().runTaskLater(this, () -> {
+            display.setInterpolationDelay(0);
+            display.setInterpolationDuration(8);
+            display.setTransformation(new Transformation(new Vector3f(0, 0, 0), new Quaternionf(),
+                    new Vector3f(0.01f, 0.01f, length), new Quaternionf()));
+        }, 3L);
+        getServer().getScheduler().runTaskLater(this, () -> remove(display), 12L);
     }
 
     // ---------------- Block models ----------------

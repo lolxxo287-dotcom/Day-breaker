@@ -1,0 +1,19 @@
+name: DayBreaker
+version: '1.0'
+main: me.daybreaker.DayBreakerPlugin
+api-version: '1.21'
+depend: [BlissGems]
+commands:
+  daybreaker:
+    description: Gives you the Day Breaker sword
+    usage: /daybreaker
+    permission: daybreaker.give
+  trust:
+    description: Trust a player with your Day Breaker
+    usage: /trust <player>
+  untrust:
+    description: Stop trusting a player
+    usage: /untrust <player>
+permissions:
+  daybreaker.give:
+    default: op

@@ -1,8 +1,10 @@
 package me.daybreaker;
 
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.*;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
@@ -71,6 +73,8 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
     private final Map<UUID, Long> auraCooldowns = new HashMap<>();
     private final Map<UUID, Long> slamCooldowns = new HashMap<>();
     private final Set<UUID> slammed = new HashSet<>();
+    private final Set<UUID> auraActive = new HashSet<>();
+    private final Map<UUID, Long> hudPause = new HashMap<>();
     private final Set<Entity> displays = new HashSet<>();
 
     @Override
@@ -88,6 +92,7 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
         recipe.setIngredient('P', Material.NETHERITE_SWORD);
         recipe.setIngredient('E', Material.GHAST_TEAR);
         getServer().addRecipe(recipe);
+        getServer().getScheduler().runTaskTimer(this, this::updateHud, 5L, 5L);
     }
 
     @Override
@@ -137,19 +142,64 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
         ItemMeta meta = sword.getItemMeta();
         meta.displayName(Component.text("Day Breaker", NamedTextColor.GOLD)
                 .decoration(TextDecoration.BOLD, true)
+                .decoration(TextDecoration.UNDERLINED, true)
                 .decoration(TextDecoration.ITALIC, false));
         meta.lore(List.of(
-                line("Right-click: fire a beam of flame"),
-                line("F: a healing aura for you and those you trust"),
-                line("Shift + right-click: launch nearby players and slam them down")));
+                lore("&7A blade that carries the first light of dawn."),
+                lore(""),
+                lore("&6Right Click &7to fire a &cfire beam"),
+                lore("&7that sets whoever it strikes ablaze."),
+                lore(""),
+                lore("&6Press F &7to raise a &ehealing aura"),
+                lore("&7for you and the players you /trust."),
+                lore(""),
+                lore("&6Sneak + Right Click &7to launch nearby"),
+                lore("&7players skyward and &cslam them down.")));
         meta.setItemModel(new NamespacedKey("daybreaker", "day_breaker")); // 3D model from the resource pack
         meta.getPersistentDataContainer().set(key, PersistentDataType.BYTE, (byte) 1);
         sword.setItemMeta(meta);
         return sword;
     }
 
-    private Component line(String text) {
-        return Component.text(text, NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false);
+    private Component lore(String text) {
+        return LegacyComponentSerializer.legacyAmpersand().deserialize(text)
+                .decoration(TextDecoration.ITALIC, false);
+    }
+
+    // ---------------- Cooldown bar ----------------
+
+    private static final Key ICONS = Key.key("daybreaker", "icons");
+
+    private void updateHud() {
+        long now = System.currentTimeMillis();
+        for (Player p : getServer().getOnlinePlayers()) {
+            if (!isDayBreaker(p.getInventory().getItemInMainHand())) continue;
+            UUID id = p.getUniqueId();
+            if (hudPause.getOrDefault(id, 0L) > now) continue;
+            Component aura = auraActive.contains(id)
+                    ? Component.text("Active", NamedTextColor.YELLOW)
+                    : status(auraCooldowns.get(id), AURA_COOLDOWN_MS, now);
+            p.sendActionBar(Component.empty()
+                    .append(icon("\uE001")).append(Component.space())
+                    .append(status(beamCooldowns.get(id), BEAM_COOLDOWN_MS, now))
+                    .append(Component.text("   "))
+                    .append(icon("\uE002")).append(Component.space())
+                    .append(aura)
+                    .append(Component.text("   "))
+                    .append(icon("\uE003")).append(Component.space())
+                    .append(status(slamCooldowns.get(id), SLAM_COOLDOWN_MS, now)));
+        }
+    }
+
+    private Component icon(String glyph) {
+        return Component.text(glyph, NamedTextColor.WHITE).font(ICONS);
+    }
+
+    private Component status(Long last, long cooldown, long now) {
+        long left = last == null ? 0 : cooldown - (now - last);
+        return left <= 0
+                ? Component.text("Ready!", NamedTextColor.GREEN)
+                : Component.text((long) Math.ceil(left / 1000.0) + "s", NamedTextColor.RED);
     }
 
     public boolean isDayBreaker(ItemStack item) {
@@ -177,12 +227,10 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
         aura(p);
     }
 
-    private boolean ready(Player p, Map<UUID, Long> map, long cooldown, String ability) {
+    private boolean ready(Player p, Map<UUID, Long> map, long cooldown) {
         long now = System.currentTimeMillis();
         Long last = map.get(p.getUniqueId());
         if (last != null && now - last < cooldown) {
-            double seconds = Math.ceil((cooldown - (now - last)) / 100.0) / 10.0;
-            p.sendActionBar(Component.text(ability + " ready in " + seconds + "s", NamedTextColor.GRAY));
             return false;
         }
         map.put(p.getUniqueId(), now);
@@ -192,7 +240,7 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
     // ---------------- Fire beam ----------------
 
     private void beam(Player p) {
-        if (!ready(p, beamCooldowns, BEAM_COOLDOWN_MS, "Fire Beam")) return;
+        if (!ready(p, beamCooldowns, BEAM_COOLDOWN_MS)) return;
         World world = p.getWorld();
         Location eye = p.getEyeLocation();
         Vector dir = eye.getDirection().normalize();
@@ -250,7 +298,7 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
     // ---------------- Healing aura ----------------
 
     private void aura(Player p) {
-        if (!ready(p, auraCooldowns, AURA_COOLDOWN_MS, "Aura")) return;
+        if (!ready(p, auraCooldowns, AURA_COOLDOWN_MS)) return;
 
         List<BlockDisplay> orbs = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
@@ -264,6 +312,7 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
                     new Vector3f(-0.25f, -0.04f, -0.25f), new Vector3f(0.5f, 0.08f, 0.5f)));
         }
         p.getWorld().playSound(p.getLocation(), Sound.BLOCK_BEACON_ACTIVATE, 1.0f, 1.4f);
+        auraActive.add(p.getUniqueId());
 
         new BukkitRunnable() {
             int ticks = 0;
@@ -274,6 +323,7 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
                         || !isDayBreaker(p.getInventory().getItemInMainHand())) {
                     orbs.forEach(DayBreakerPlugin.this::remove);
                     sun.forEach(DayBreakerPlugin.this::remove);
+                    auraActive.remove(p.getUniqueId());
                     cancel();
                     return;
                 }
@@ -351,10 +401,11 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
             if (other.getLocation().distanceSquared(p.getLocation()) <= SLAM_RADIUS * SLAM_RADIUS) targets.add(other);
         }
         if (targets.isEmpty()) {
+            hudPause.put(p.getUniqueId(), System.currentTimeMillis() + 1500);
             p.sendActionBar(Component.text("No one nearby to slam.", NamedTextColor.GRAY));
             return;
         }
-        if (!ready(p, slamCooldowns, SLAM_COOLDOWN_MS, "Daybreak Slam")) return;
+        if (!ready(p, slamCooldowns, SLAM_COOLDOWN_MS)) return;
         p.getWorld().playSound(p.getLocation(), Sound.ENTITY_BLAZE_SHOOT, 1.5f, 0.5f);
         shockwave(p.getLocation(), SLAM_RADIUS);
         targets.forEach(target -> launchAndSlam(p, target));

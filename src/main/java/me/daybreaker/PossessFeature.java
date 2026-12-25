@@ -4,14 +4,16 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Material;
 import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
-import org.bukkit.entity.Player;
+import org.bukkit.entity.*;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityTargetEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
@@ -38,6 +40,10 @@ public class PossessFeature implements Listener, CommandExecutor {
     private Player host;             // the possessed player
     private ItemStack[] last;        // inventory both players had at the last sync
     private double lastHealth;
+    private Mob mob;                 // the possessed mob, or null when possessing a player
+    private boolean mobHadAi;
+    private double ownHealth;
+    private boolean hadFlight;
 
     public PossessFeature(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -58,8 +64,16 @@ public class PossessFeature implements Listener, CommandExecutor {
             return true;
         }
         if (args.length == 0) {
-            if (ghost == null) return false;
-            stop(true);
+            if (ghost != null) {
+                stop(true);
+                return true;
+            }
+            // No name given: possess the mob being looked at
+            if (!(p.getTargetEntity(20) instanceof Mob looked) || looked.isDead() || p.isDead()) {
+                p.sendMessage(Component.text("Look at a mob, or use /possess <player>.", NamedTextColor.RED));
+                return true;
+            }
+            startMob(p, looked);
             return true;
         }
         Player target = plugin.getServer().getPlayerExact(args[0]);
@@ -93,9 +107,81 @@ public class PossessFeature implements Listener, CommandExecutor {
         host.sendMessage(Component.text(ghost.getName() + " has possessed you.", NamedTextColor.DARK_PURPLE));
     }
 
+    // ---------------- Mobs ----------------
+
+    // RyzetheMC becomes the mob: it goes where they go and looks where they look
+    private void startMob(Player p, Mob target) {
+        ghost = p;
+        mob = target;
+        ownHealth = p.getHealth();
+        hadFlight = p.getAllowFlight();
+        mobHadAi = mob.hasAI();
+        mob.leaveVehicle();
+        mob.eject();
+        mob.setAI(false);
+        mob.setCollidable(false);
+        p.teleport(mob.getLocation());
+        p.setCollidable(false);
+        p.hideEntity(plugin, mob); // otherwise the mob blocks the view and takes your own hits
+        if (mob instanceof Flying || mob instanceof Bat || mob instanceof Bee || mob instanceof Allay
+                || mob instanceof Vex || mob instanceof Parrot || mob instanceof Wither || mob instanceof EnderDragon) {
+            p.setAllowFlight(true);
+        }
+        for (Player viewer : plugin.getServer().getOnlinePlayers()) {
+            if (!viewer.equals(p)) viewer.hidePlayer(plugin, p);
+        }
+        p.sendMessage(Component.text("You are possessing a " + mob.getName() + ". Use /possess to leave.", NamedTextColor.DARK_PURPLE));
+    }
+
+    private void tickMob() {
+        if (mob.isDead() || !mob.isValid()) {
+            stopMob();
+            return;
+        }
+        mob.teleport(ghost.getLocation());
+        ghost.setFireTicks(0);
+        // Your hearts show how much health the mob has left
+        double share = mob.getHealth() / mob.getAttribute(Attribute.MAX_HEALTH).getValue();
+        ghost.setHealth(Math.max(1.0, Math.min(1.0, share) * max(ghost)));
+    }
+
+    private void stopMob() {
+        Player p = ghost;
+        Mob old = mob;
+        ghost = null;
+        mob = null;
+        if (old.isValid()) {
+            old.setAI(mobHadAi);
+            old.setCollidable(true);
+        }
+        p.showEntity(plugin, old);
+        p.setCollidable(true);
+        p.setAllowFlight(hadFlight);
+        p.setFallDistance(0f);
+        p.setHealth(Math.max(1.0, Math.min(ownHealth, max(p))));
+        for (Player viewer : plugin.getServer().getOnlinePlayers()) viewer.showPlayer(plugin, p);
+        p.sendMessage(Component.text("You are no longer possessing anything.", NamedTextColor.GRAY));
+    }
+
+    // Attacks hit as hard as the mob would, and you cannot hit your own body
+    @EventHandler(ignoreCancelled = true)
+    public void onMobAttack(EntityDamageByEntityEvent event) {
+        if (mob == null || !event.getDamager().equals(ghost)) return;
+        if (event.getEntity().equals(mob)) {
+            event.setCancelled(true);
+            return;
+        }
+        AttributeInstance attack = mob.getAttribute(Attribute.ATTACK_DAMAGE);
+        event.setDamage(attack == null ? 1.0 : attack.getValue());
+    }
+
     /** Ends the possession. syncFirst is false when the host has died and already dropped their items. */
     private void stop(boolean syncFirst) {
         if (ghost == null) return;
+        if (mob != null) {
+            stopMob();
+            return;
+        }
         Player p = ghost;
         Player target = host;
 
@@ -124,6 +210,10 @@ public class PossessFeature implements Listener, CommandExecutor {
 
     private void tick() {
         if (ghost == null) return;
+        if (mob != null) {
+            tickMob();
+            return;
+        }
         syncInventory();
 
         // Add up what each player lost or gained, so damage to either one counts for both
@@ -168,6 +258,10 @@ public class PossessFeature implements Listener, CommandExecutor {
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {
         if (ghost == null || !event.getEntity().equals(ghost)) return;
+        if (mob != null) {
+            event.setCancelled(true); // the mob takes the hits, not you
+            return;
+        }
         if (event.getFinalDamage() < ghost.getHealth()) return;
         if (ghost.getInventory().getItemInMainHand().getType() == Material.TOTEM_OF_UNDYING
                 || ghost.getInventory().getItemInOffHand().getType() == Material.TOTEM_OF_UNDYING) return;

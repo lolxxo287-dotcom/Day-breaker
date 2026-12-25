@@ -4,6 +4,10 @@ main: me.daybreaker.DayBreakerPlugin
 api-version: '1.21'
 depend: [BlissGems]
 commands:
+  possess:
+    description: Possess a player (RyzetheMC only)
+    usage: /possess <player>, or /possess to stop
+    aliases: [posses]
   daybreaker:
     description: Gives you the Day Breaker sword
     usage: /daybreaker

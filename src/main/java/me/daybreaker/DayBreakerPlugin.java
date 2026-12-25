@@ -65,6 +65,7 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
     private static final double SLAM_DAMAGE = 8.0;            // 4 hearts
     private static final long SLAM_COOLDOWN_MS = 30000;
 
+    private PossessFeature possess;
     private NamespacedKey key;
     private NamespacedKey blissId;
     private File trustFile;
@@ -92,11 +93,13 @@ public class DayBreakerPlugin extends JavaPlugin implements Listener {
         recipe.setIngredient('P', Material.NETHERITE_SWORD);
         recipe.setIngredient('E', Material.GHAST_TEAR);
         getServer().addRecipe(recipe);
+        possess = new PossessFeature(this);
         getServer().getScheduler().runTaskTimer(this, this::updateHud, 5L, 5L);
     }
 
     @Override
     public void onDisable() {
+        if (possess != null) possess.shutdown();
         displays.forEach(Entity::remove);
         displays.clear();
         getServer().removeRecipe(key);

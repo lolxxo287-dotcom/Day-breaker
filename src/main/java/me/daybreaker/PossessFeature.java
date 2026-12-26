@@ -2,7 +2,12 @@ package me.daybreaker;
 
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
+import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Particle;
+import org.bukkit.Sound;
+import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.command.Command;
@@ -17,10 +22,18 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityTargetEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.entity.ProjectileHitEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
+import org.bukkit.potion.PotionType;
+import org.bukkit.util.RayTraceResult;
+import org.bukkit.util.Vector;
 
 import java.io.File;
 import java.io.IOException;
@@ -44,6 +57,7 @@ public class PossessFeature implements Listener, CommandExecutor {
     private boolean mobHadAi;
     private double ownHealth;
     private boolean hadFlight;
+    private long abilityReadyAt;
 
     public PossessFeature(JavaPlugin plugin) {
         this.plugin = plugin;
@@ -124,13 +138,17 @@ public class PossessFeature implements Listener, CommandExecutor {
         p.setCollidable(false);
         p.hideEntity(plugin, mob); // otherwise the mob blocks the view and takes your own hits
         if (mob instanceof Flying || mob instanceof Bat || mob instanceof Bee || mob instanceof Allay
-                || mob instanceof Vex || mob instanceof Parrot || mob instanceof Wither || mob instanceof EnderDragon) {
+                || mob instanceof Vex || mob instanceof Parrot || mob instanceof Wither || mob instanceof EnderDragon
+                || mob instanceof Phantom || mob instanceof Blaze) {
             p.setAllowFlight(true);
+            p.teleport(p.getLocation().add(0, 0.5, 0));
+            p.setFlying(true);
         }
+        abilityReadyAt = 0;
         for (Player viewer : plugin.getServer().getOnlinePlayers()) {
             if (!viewer.equals(p)) viewer.hidePlayer(plugin, p);
         }
-        p.sendMessage(Component.text("You are possessing a " + mob.getName() + ". Use /possess to leave.", NamedTextColor.DARK_PURPLE));
+        p.sendMessage(Component.text("You are possessing a " + mob.getName() + ". Press F for its ability, /possess to leave.", NamedTextColor.DARK_PURPLE));
     }
 
     private void tickMob() {
@@ -156,6 +174,9 @@ public class PossessFeature implements Listener, CommandExecutor {
         }
         p.showEntity(plugin, old);
         p.setCollidable(true);
+        if (p.isFlying() && !hadFlight) {
+            p.addPotionEffect(new PotionEffect(PotionEffectType.SLOW_FALLING, 200, 0));
+        }
         p.setAllowFlight(hadFlight);
         p.setFallDistance(0f);
         p.setHealth(Math.max(1.0, Math.min(ownHealth, max(p))));
@@ -173,6 +194,133 @@ public class PossessFeature implements Listener, CommandExecutor {
         }
         AttributeInstance attack = mob.getAttribute(Attribute.ATTACK_DAMAGE);
         event.setDamage(attack == null ? 1.0 : attack.getValue());
+    }
+
+    // ---------------- Mob abilities (F, or Sneak + F) ----------------
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    public void onAbilityKey(PlayerSwapHandItemsEvent event) {
+        if (mob == null || !event.getPlayer().equals(ghost)) return;
+        event.setCancelled(true);
+        long now = System.currentTimeMillis();
+        if (now < abilityReadyAt) {
+            ghost.sendActionBar(Component.text("Ability ready in " + ((abilityReadyAt - now) / 1000 + 1) + "s", NamedTextColor.RED));
+            return;
+        }
+        int seconds = useAbility(ghost.isSneaking());
+        if (seconds == 0) {
+            ghost.sendActionBar(Component.text("Nothing happens (no ability, or no target).", NamedTextColor.GRAY));
+        }
+        abilityReadyAt = now + seconds * 1000L;
+    }
+
+    /** Uses the mob's ability and returns its cooldown in seconds, or 0 if nothing happened. */
+    private int useAbility(boolean sneaking) {
+        World world = ghost.getWorld();
+        Location eye = ghost.getEyeLocation();
+        Vector dir = eye.getDirection();
+
+        if (mob instanceof Blaze) {
+            for (int i = 0; i < 3; i++) {
+                plugin.getServer().getScheduler().runTaskLater(plugin, () -> {
+                    if (mob instanceof Blaze) ghost.launchProjectile(SmallFireball.class);
+                }, i * 5L);
+            }
+            return 3;
+        }
+        if (mob instanceof Ghast) { ghost.launchProjectile(LargeFireball.class); return 3; }
+        if (mob instanceof EnderDragon) { ghost.launchProjectile(DragonFireball.class); return 4; }
+        if (mob instanceof Wither) { ghost.launchProjectile(WitherSkull.class).setCharged(sneaking); return 2; }
+        if (mob instanceof Breeze) { ghost.launchProjectile(BreezeWindCharge.class); return 2; }
+        if (mob instanceof Snowman) { ghost.launchProjectile(Snowball.class); return 1; }
+        if (mob instanceof Llama) { ghost.launchProjectile(LlamaSpit.class); return 2; }
+        if (mob instanceof Drowned) {
+            ghost.launchProjectile(Trident.class).setPickupStatus(AbstractArrow.PickupStatus.DISALLOWED);
+            return 3;
+        }
+        if (mob instanceof AbstractSkeleton || mob instanceof Pillager) {
+            ghost.launchProjectile(Arrow.class, dir.clone().multiply(2.5)).setPickupStatus(AbstractArrow.PickupStatus.DISALLOWED);
+            return 1;
+        }
+        if (mob instanceof Witch) {
+            ItemStack potion = new ItemStack(Material.SPLASH_POTION);
+            PotionMeta meta = (PotionMeta) potion.getItemMeta();
+            meta.setBasePotionType(PotionType.HARMING);
+            potion.setItemMeta(meta);
+            ghost.launchProjectile(ThrownPotion.class).setItem(potion);
+            return 4;
+        }
+        if (mob instanceof Creeper creeper) { creeper.explode(); return 1; } // the creeper is used up
+        if (mob instanceof Enderman) {
+            Block block = ghost.getTargetBlockExact(40);
+            if (block == null) return 0;
+            Location to = block.getLocation().add(0.5, 1, 0.5);
+            to.setDirection(dir);
+            ghost.teleport(to);
+            world.playSound(to, Sound.ENTITY_ENDERMAN_TELEPORT, 1f, 1f);
+            return 2;
+        }
+        if (mob instanceof Evoker) {
+            if (sneaking) {
+                for (int i = 0; i < 3; i++) world.spawn(ghost.getLocation().add(i - 1, 1.5, 0), Vex.class);
+                return 20;
+            }
+            Vector flat = dir.clone().setY(0).normalize();
+            for (int i = 2; i <= 12; i++) {
+                world.spawn(ghost.getLocation().add(flat.clone().multiply(i)), EvokerFangs.class, fangs -> fangs.setOwner(mob));
+            }
+            return 5;
+        }
+        if (mob instanceof Warden) {
+            for (int i = 1; i <= 20; i++) world.spawnParticle(Particle.SONIC_BOOM, eye.clone().add(dir.clone().multiply(i)), 1);
+            world.playSound(eye, Sound.ENTITY_WARDEN_SONIC_BOOM, 2f, 1f);
+            LivingEntity target = lookedAt(20);
+            if (target != null) target.damage(10.0, mob);
+            return 8;
+        }
+        if (mob instanceof Guardian || mob instanceof Shulker) {
+            LivingEntity target = lookedAt(20);
+            if (target == null) return 0;
+            if (mob instanceof Shulker) {
+                ghost.launchProjectile(ShulkerBullet.class).setTarget(target);
+            } else {
+                double distance = eye.distance(target.getEyeLocation());
+                for (double d = 1; d < distance; d += 0.5) {
+                    world.spawnParticle(Particle.BUBBLE_POP, eye.clone().add(dir.clone().multiply(d)), 3, 0, 0, 0, 0);
+                }
+                target.damage(mob instanceof ElderGuardian ? 8.0 : 6.0, mob);
+            }
+            return 4;
+        }
+        if (mob instanceof IronGolem || mob instanceof Ravager || mob instanceof Goat) {
+            for (Entity e : ghost.getNearbyEntities(5, 3, 5)) {
+                if (!(e instanceof LivingEntity target) || e.equals(mob)) continue;
+                Vector away = target.getLocation().toVector().subtract(ghost.getLocation().toVector()).setY(0);
+                if (away.lengthSquared() > 0.01) away.normalize();
+                target.damage(6.0, mob);
+                target.setVelocity(away.setY(0.8));
+            }
+            world.playSound(ghost.getLocation(), Sound.ENTITY_IRON_GOLEM_ATTACK, 1.5f, 0.7f);
+            return 6;
+        }
+        if (mob instanceof Spider || mob instanceof Rabbit || mob instanceof Frog) {
+            ghost.setVelocity(dir.clone().multiply(1.2).setY(0.8));
+            return 2;
+        }
+        return 0;
+    }
+
+    private LivingEntity lookedAt(double range) {
+        Location eye = ghost.getEyeLocation();
+        RayTraceResult hit = ghost.getWorld().rayTraceEntities(eye, eye.getDirection(), range, 0.5,
+                e -> e instanceof LivingEntity && !e.equals(ghost) && !e.equals(mob));
+        return hit == null ? null : (LivingEntity) hit.getHitEntity();
+    }
+
+    // Your own shots pass through the body you are wearing
+    @EventHandler
+    public void onProjectileHit(ProjectileHitEvent event) {
+        if (mob != null && mob.equals(event.getHitEntity())) event.setCancelled(true);
     }
 
     /** Ends the possession. syncFirst is false when the host has died and already dropped their items. */
